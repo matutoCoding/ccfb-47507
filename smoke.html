@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8" /><title>WebGPU 冒烟测试</title></head>
+  <body>
+    <canvas id="c" width="900" height="500" style="width:900px;height:500px"></canvas>
+    <pre id="log" style="color:#0f0;background:#000;padding:12px;font-size:13px"></pre>
+    <script type="module">
+      const logEl = document.getElementById('log');
+      const log = (msg) => { logEl.textContent += msg + '\n'; console.log(msg); };
+      window.__smokeResult = { done: false, error: null, gpuErrors: [] };
+
+      /** 在 canvas 上合成一段真实的指针拖动（走输入处理代码路径，中心对齐+Y翻转映射） */
+      function dragAlong(canvas, fromMm, toMm, steps, stepMs) {
+        const rect = canvas.getBoundingClientRect();
+        const margin = 36;
+        const L = 180, W = 100; // 与测试工件 BUILTIN_WORKPIECES[3] 一致
+        const s = Math.min((rect.width - margin * 2) / L, (rect.height - margin * 2) / W);
+        // 与引擎 screenToMm 互逆：px = cw/2 + (mmX-L/2)*s，py = ch/2 - (mmY-W/2)*s
+        const px = (mm) => rect.width / 2 + (mm.x - L / 2) * s;
+        const py = (mm) => rect.height / 2 - (mm.y - W / 2) * s;
+        const ev = (type, mm) => new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1,
+          clientX: rect.left + px(mm), clientY: rect.top + py(mm),
+        });
+        canvas.dispatchEvent(ev('pointerdown', fromMm));
+        let i = 0;
+        return new Promise((resolve) => {
+          const timer = setInterval(() => {
+            const t = i / steps;
+            const mm = { x: fromMm.x + (toMm.x - fromMm.x) * t, y: fromMm.y + (toMm.y - fromMm.y) * t };
+            canvas.dispatchEvent(ev('pointermove', mm));
+            i++;
+            if (i >= steps) {
+              clearInterval(timer);
+              canvas.dispatchEvent(ev('pointerup', toMm));
+              resolve();
+            }
+          }, stepMs);
+        });
+      }
+
+      try {
+        log('navigator.gpu = ' + (navigator.gpu ? '存在' : '缺失'));
+        const adapter = await navigator.gpu.requestAdapter();
+        log('adapter = ' + (adapter ? 'OK' : 'null'));
+        if (!adapter) throw new Error('无适配器（虚拟机可能无 GPU）');
+        const device = await adapter.requestDevice();
+        device.addEventListener('uncapturederror', (e) => {
+          window.__smokeResult.gpuErrors.push(e.error.message);
+          log('GPU ERROR: ' + e.error.message);
+        });
+        log('device OK');
+
+        const { WeldingEngine } = await import('/src/sim/WeldingEngine.ts');
+        const { BUILTIN_ELECTRODES, BUILTIN_WORKPIECES } = await import('/src/data/presets.ts');
+        const w = BUILTIN_WORKPIECES[3]; // 6mm V 形 180x100
+        const e = BUILTIN_ELECTRODES[1]; // J422 3.2
+        const canvas = document.getElementById('c');
+        const engine = new WeldingEngine(canvas, w, e, {
+          currentA: 130, voltageV: 24, travelSpeedMmPerMin: 110, travelAngleDeg: 10, workAngleDeg: 0,
+        });
+        await engine.init();
+        log('引擎初始化 OK');
+        engine.resize();
+
+        let frames = 0;
+        let tel = null;
+        engine.onTelemetry = (t) => { frames++; tel = t; };
+        engine.start();
+
+        // 场景一：合成指针拖动走完整焊缝（验证输入/熔敷/覆盖；快速拖动本身会造成未熔合，属正确物理）
+        await dragAlong(canvas, { x: 10, y: 50 }, { x: 170, y: 50 }, 24, 90);
+        log(`快拖焊: 帧=${frames} FPS=${tel ? Math.round(tel.fps) : '?'} 末熔深比=${tel ? tel.penRatio.toFixed(3) : '?'} 落痕=${tel ? tel.spatterHits : '?'}`);
+
+        // 场景二：重置后大电流烧穿 + 高飞溅
+        engine.resetSimulation();
+        engine.setParams({ currentA: 250, voltageV: 32, travelSpeedMmPerMin: 60, travelAngleDeg: 10, workAngleDeg: 0 });
+        engine.setArc(true);
+        await dragAlong(canvas, { x: 10, y: 50 }, { x: 172, y: 50 }, 20, 90);
+        engine.setArc(false);
+        log(`大电流: 熔深比=${tel ? tel.penRatio.toFixed(3) : '?'}（应>0.92） 落痕=${tel ? tel.spatterHits : '?'}（应>0）`);
+
+        const result = await engine.finish();
+        log(`评分=${result.score} 等级=${result.grade} 平均FPS=${result.avgFps} 时长=${result.durationSec}s`);
+        log(`报告: 烧穿=${result.report.burnThrough.count} 咬边=${result.report.undercut.spots.length} 未熔合=${(result.report.lackOfFusion.fraction * 100).toFixed(0)}% 覆盖=${(result.report.coverage * 100).toFixed(0)}% 飞溅=${result.report.spatter.count}`);
+
+        const asserts = [];
+        if (frames < 60) asserts.push('帧数过少');
+        if (result.avgFps <= 0 || result.avgFps > 240) asserts.push(`平均FPS异常 ${result.avgFps}`);
+        if (result.report.spatter.count === 0) asserts.push('飞溅落痕为0，粒子落地/atomic 路径可能失效');
+        if (result.report.coverage < 0.8) asserts.push(`覆盖率过低 ${result.report.coverage}`);
+        if (result.report.straightnessMm > 3) asserts.push(`直线度异常 ${result.report.straightnessMm}`);
+        if (result.report.burnThrough.count === 0) asserts.push('大电流场景未判出烧穿');
+        if (window.__smokeResult.gpuErrors.length > 0) asserts.push('存在 GPU 校验错误');
+        if (asserts.length) throw new Error('断言失败: ' + asserts.join('; '));
+
+        engine.destroy();
+        window.__smokeResult.done = true;
+        log('SMOKE PASS');
+        document.title = 'SMOKE-PASS';
+      } catch (err) {
+        window.__smokeResult.error = String(err && err.stack || err);
+        log('SMOKE FAIL: ' + window.__smokeResult.error);
+        document.title = 'SMOKE-FAIL';
+      }
+    </script>
+  </body>
+</html>

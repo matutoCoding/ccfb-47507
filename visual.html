@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8"><title>视觉验证</title>
+    <style>html,body{margin:0;padding:0;background:#000;overflow:hidden}#log{position:fixed;left:-9999px}</style>
+  </head>
+  <body>
+    <canvas id="c" width="1000" height="560" style="width:1000px;height:560px;display:block"></canvas>
+    <pre id="log"></pre>
+    <script type="module">
+      window.__smokeResult = { done: false, error: null, gpuErrors: [] };
+      const log = (m) => { document.getElementById('log').textContent += m + '\n'; console.log(m); };
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await adapter.requestDevice();
+        device.addEventListener('uncapturederror', (e) => { window.__smokeResult.gpuErrors.push(e.error.message); log('GPU ERR ' + e.error.message); });
+        const { WeldingEngine } = await import('/src/sim/WeldingEngine.ts');
+        const { BUILTIN_ELECTRODES, BUILTIN_WORKPIECES } = await import('/src/data/presets.ts');
+        const w = BUILTIN_WORKPIECES[3];
+        const e = BUILTIN_ELECTRODES[1];
+        const canvas = document.getElementById('c');
+        const engine = new WeldingEngine(canvas, w, e, {
+          currentA: 170, voltageV: 26, travelSpeedMmPerMin: 130, travelAngleDeg: 12, workAngleDeg: 8,
+        });
+        await engine.init();
+        engine.resize();
+        engine.setGunPosition(90, 50);
+        engine.start();
+        engine.setArc(true);
+        await new Promise((r) => setTimeout(r, 2500));
+        // 暴露 canvas 包围盒给驱动裁剪
+        const rect = canvas.getBoundingClientRect();
+        window.__clip = { x: rect.x, y: rect.y, width: rect.width, height: rect.height, dpr: window.devicePixelRatio };
+        const heat = await engine.debugHeat();
+        log('heat max=' + heat.max.toFixed(0) + ' avg=' + heat.avg.toFixed(0));
+        const uni = await engine.debugUniform();
+        log('uniform view(sx,sy,ox,oy)=' + uni.slice(24, 28).map((v) => v.toFixed(4)).join(','));
+        log('uniform screen(w,h)=' + uni.slice(28, 30).map((v) => v.toFixed(0)).join(','));
+        log('uniform src(x,y,power)=' + uni.slice(8, 11).map((v) => v.toFixed(2)).join(','));
+        log('uniform arcOn=' + uni[6]);
+        window.__smokeResult.done = true;
+        log('VISUAL READY ' + JSON.stringify(window.__clip));
+      } catch (err) {
+        window.__smokeResult.error = String(err && err.stack || err);
+        log('FAIL ' + window.__smokeResult.error);
+      }
+    </script>
+  </body>
+</html>

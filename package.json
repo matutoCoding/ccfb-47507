@@ -1,0 +1,19 @@
+{
+  "name": "arc-welding-sim",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "电弧焊熔池与飞溅仿真练习系统 (WebGPU + TypeScript)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test --experimental-strip-types tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@webgpu/types": "^0.1.54",
+    "typescript": "~5.7.3",
+    "vite": "^6.0.7"
+  }
+}

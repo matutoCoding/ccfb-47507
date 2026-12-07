@@ -16,3 +16,15 @@ node_modules/
 __pycache__/
 .venv/
 venv/
+
+# 构建产物
+dist/
+tmpnpm-cache/
+
+# 本地 headless 浏览器测试产物
+cdp-profile/
+cdp-profile*/
+smoke-profile/
+smoke-profile*/
+*.log
+*.png
